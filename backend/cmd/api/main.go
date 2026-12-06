@@ -25,6 +25,9 @@ func main() {
 	if err != nil {
 		log.Println("No .env file found, reading from environment")
 	}
+	if os.Getenv("SFU_SHARED_SECRET") == "" {
+		log.Println("Warning: SFU_SHARED_SECRET is not set. The SFU server will be refused and voice calls will not work.")
+	}
 
 	database.Connect()
 	defer database.DB.Close()

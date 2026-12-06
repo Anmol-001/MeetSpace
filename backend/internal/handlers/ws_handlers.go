@@ -33,7 +33,15 @@ func ServeWs(hub *ws.Hub, w http.ResponseWriter, r *http.Request) {
 	var username string
 
 	if projectId == "sfu-internal-channel" {
-		log.Println("Internal SFU client is connecting. Bypassing user auth.")
+		// Only the SFU server may use this channel. It authenticates with a
+		// shared secret instead of a user JWT; without this check anyone could
+		// connect, replace the real SFU and read every user's WebRTC signaling.
+		if !auth.ValidSFUSecret(r.Header.Get(auth.SFUSecretHeader)) {
+			log.Printf("Rejected SFU channel connection from %s: missing or invalid SFU secret", r.RemoteAddr)
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		log.Println("Internal SFU client authenticated.")
 		userIdStr = "sfu"
 		username = "SFU Server"
 	} else {

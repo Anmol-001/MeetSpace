@@ -4,7 +4,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
@@ -55,11 +57,21 @@ var (
 	doneCh   = make(chan struct{})
 	hubURL   = "ws://localhost:8080/ws/sfu-internal-channel"
 	peerConf webrtc.Configuration
+
+	// Shared secret the hub requires on its internal SFU channel.
+	sfuSecret string
 )
+
+// sfuSecretHeader must match auth.SFUSecretHeader in the backend.
+const sfuSecretHeader = "X-SFU-Secret"
 
 func main() {
 	if envHubURL := os.Getenv("HUB_URL"); envHubURL != "" {
 		hubURL = envHubURL
+	}
+	sfuSecret = os.Getenv("SFU_SHARED_SECRET")
+	if sfuSecret == "" {
+		log.Fatal("[SFU] SFU_SHARED_SECRET is not set. Set it to the same value the backend uses.")
 	}
 	// Context to cancel background goroutines on exit
 	ctx, cancel := context.WithCancel(context.Background())
@@ -136,8 +148,13 @@ func connectAndServe(ctx context.Context) error {
 	}
 	log.Printf("[SFU] Connecting to Hub at %s", u.String())
 
-	conn, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	header := http.Header{}
+	header.Set(sfuSecretHeader, sfuSecret)
+	conn, resp, err := websocket.DefaultDialer.Dial(u.String(), header)
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("hub rejected the SFU secret (401): check SFU_SHARED_SECRET matches the backend")
+		}
 		return err
 	}
 
