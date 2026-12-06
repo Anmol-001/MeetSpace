@@ -30,6 +30,7 @@ services:
       - JWT_SECRET=super_secret_for_development
       - ALLOWED_ORIGINS=http://localhost
       - PISTON_URL=http://piston:2000/api/v2/execute
+      - SFU_SHARED_SECRET=${SFU_SHARED_SECRET:?Set SFU_SHARED_SECRET, e.g. in a .env file next to this compose file}
     ports:
       - '8080:8080'
     depends_on:
@@ -43,6 +44,7 @@ services:
     restart: always
     environment:
       - HUB_URL=ws://backend:8080/ws/sfu-internal-channel
+      - SFU_SHARED_SECRET=${SFU_SHARED_SECRET:?Set SFU_SHARED_SECRET, e.g. in a .env file next to this compose file}
       # TURN_URL, TURN_USER, TURN_PASS to be provided in Phase 3
     depends_on:
       - backend

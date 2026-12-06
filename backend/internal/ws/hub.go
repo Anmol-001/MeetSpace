@@ -105,12 +105,11 @@ func (h *Hub) Run() {
 				log.Println("[Hub] SFU Server connected")
 				continue
 			}
+			if oldClient, ok := h.UserMap[client.UserID]; ok {
+				h.replaceClient(oldClient, client.ProjectID)
+			}
 			if _, ok := h.Clients[client.ProjectID]; !ok {
 				h.Clients[client.ProjectID] = make(map[string]*Client)
-			}
-			if oldClient, ok := h.UserMap[client.UserID]; ok {
-				log.Printf("[Hub] User %s reconnecting, closing old channel", oldClient.UserID)
-				close(oldClient.Send)
 			}
 			h.Clients[client.ProjectID][client.UserID] = client
 			h.UserMap[client.UserID] = client
@@ -194,6 +193,12 @@ func (h *Hub) Run() {
 			}
 
 		case message := <-h.Broadcast:
+			// Drop messages from a connection that has already been replaced or
+			// removed. Its Send channel is closed, so replying to it (for example
+			// with request_file_content or a buffered WebRTC offer) would panic.
+			if h.UserMap[message.Sender.UserID] != message.Sender {
+				continue
+			}
 			var msg WsMessage
 			if err := json.Unmarshal(message.Data, &msg); err != nil {
 				log.Printf("[Hub] Error unmarshalling message: %v", err)
@@ -371,6 +376,36 @@ func (h *Hub) Run() {
 			}
 		}
 	}
+}
+
+// replaceClient detaches a user's previous connection when the same user
+// connects again (a second tab, or switching projects before the old socket
+// has closed). The old client has to leave its project room as well as
+// UserMap. If it stayed in the room, the next broadcast to that project, or
+// its own Unregister, would write to or close its already-closed Send
+// channel, which panics the hub goroutine and stops the whole server.
+func (h *Hub) replaceClient(old *Client, newProjectID string) {
+	log.Printf("[Hub] User %s reconnecting, closing old channel", old.UserID)
+
+	if room, ok := h.Clients[old.ProjectID]; ok && room[old.UserID] == old {
+		delete(room, old.UserID)
+		if len(room) == 0 {
+			delete(h.Clients, old.ProjectID)
+		} else if old.ProjectID != newProjectID {
+			h.broadcastPresence(old.ProjectID)
+		}
+	}
+
+	// Leaving a different project ends the user's voice session there, the
+	// same way a normal disconnect does.
+	if old.ProjectID != newProjectID && h.sfuClient != nil {
+		disconnectPayload, _ := json.Marshal(map[string]string{"userId": old.UserID})
+		msg, _ := json.Marshal(WsMessage{Type: "webrtc_disconnect", Payload: disconnectPayload})
+		h.sfuClient.Send <- msg
+	}
+
+	delete(h.UserMap, old.UserID)
+	close(old.Send)
 }
 
 func (h *Hub) ensureICEBuffer(userID string) {
