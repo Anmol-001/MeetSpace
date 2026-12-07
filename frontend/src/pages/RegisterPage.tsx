@@ -1,27 +1,28 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import AuthForm from '../components/AuthForm';
+import AuthForm, { type AuthFormValues } from '../components/AuthForm';
+import { AuthLayout } from '../components/AuthLayout';
 import apiClient from '../api/axios';
+import { errorMessage } from '../api/errors';
 
 const RegisterPage: React.FC = () => {
-  const navigate = useNavigate();
-  const [error, setError] = useState<string | null>(null);
+    const navigate = useNavigate();
+    const [error, setError] = useState<string | null>(null);
 
-  const handleRegister = async (formData: any) => {
-    try {
-      await apiClient.post('/auth/register', {
-        username: formData.username,
-        email: formData.email,
-        password: formData.password,
-      });
-      // After successful registration, redirect to login page
-      navigate('/login');
-    } catch (err: any) {
-      setError(err.response?.data || 'Registration failed. Please try again.');
-    }
-  };
+    const handleRegister = async ({ username, email, password }: AuthFormValues) => {
+        try {
+            await apiClient.post('/auth/register', { username, email, password });
+            navigate('/login', { state: { registered: true, email } });
+        } catch (err) {
+            setError(errorMessage(err, 'Could not create your account. Try a different email or username.'));
+        }
+    };
 
-  return <AuthForm isLogin={false} onSubmit={handleRegister} error={error} />;
+    return (
+        <AuthLayout title="Create your account" subtitle="Start a project and invite your team.">
+            <AuthForm isLogin={false} onSubmit={handleRegister} error={error} />
+        </AuthLayout>
+    );
 };
 
 export default RegisterPage;

@@ -5,6 +5,8 @@ import { v4 as uuidv4 } from 'uuid';
 import useMeasure from 'react-use-measure';
 import { type WsMessage } from '../hooks/useWebSocket'; // Assuming this path is correct
 import apiClient from '../api/axios'; // Assuming this path is correct
+import clsx from 'clsx';
+import { Circle as CircleIcon, Eraser, Eye, Minus, MousePointer2, Pencil, Plus, Square, Type } from 'lucide-react';
 
 // --- INTERFACES ---
 interface Shape {
@@ -69,7 +71,7 @@ const MemoizedShape = memo(({ shape, isSelected, isDraggable, onSelect, onChange
     node.scaleX(1);
     node.scaleY(1);
 
-    let newAttrs: any = { ...shape, x: node.x(), y: node.y(), rotation: node.rotation() };
+    const newAttrs: any = { ...shape, x: node.x(), y: node.y(), rotation: node.rotation() };
     if (shape.type === 'rect' || shape.type === 'text') {
       newAttrs.width = Math.max(5, (shape.width || 0) * scaleX);
       newAttrs.height = Math.max(5, (shape.height || 0) * scaleY);
@@ -80,7 +82,9 @@ const MemoizedShape = memo(({ shape, isSelected, isDraggable, onSelect, onChange
   };
 
   const shapeProps = {
-    ref: shapeRef, ...shape,
+    ref: shapeRef,
+    fontFamily: shape.type === 'text' ? '"Instrument Sans Variable", sans-serif' : undefined,
+    ...shape,
     draggable: isDraggable, 
     onDragStart: (e: Konva.KonvaEventObject<DragEvent>) => {
       onShapeDragStart();
@@ -127,7 +131,15 @@ const MemoizedShape = memo(({ shape, isSelected, isDraggable, onSelect, onChange
       {shapeComponent}
       {/* FIX: Transformer is only shown for resizable shapes (not lines) */}
       {isSelected && shape.type !== 'line' && (
-        <Transformer ref={trRef} boundBoxFunc={(oldBox, newBox) => (newBox.width < 5 || newBox.height < 5) ? oldBox : newBox} />
+        <Transformer
+          ref={trRef}
+          borderStroke="#3355e6"
+          anchorStroke="#3355e6"
+          anchorFill="#ffffff"
+          anchorSize={8}
+          anchorCornerRadius={2}
+          boundBoxFunc={(oldBox, newBox) => (newBox.width < 5 || newBox.height < 5) ? oldBox : newBox}
+        />
       )}
     </>
   );
@@ -168,7 +180,7 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ projectId, sendMessage, message
     if (newMessages.length === 0) return;
 
     setShapes(currentShapes => {
-      let shapesCopy = [...currentShapes];
+      const shapesCopy = [...currentShapes];
       const shapesMap = new Map(shapesCopy.map(s => [s.id, s]));
 
       newMessages.forEach(message => {
@@ -368,114 +380,162 @@ const Whiteboard: React.FC<WhiteboardProps> = ({ projectId, sendMessage, message
     zoomStage(newScale, center);
   }
 
+  const tools = [
+    { id: 'select', label: 'Select and move', icon: <MousePointer2 /> },
+    { id: 'pen', label: 'Draw', icon: <Pencil /> },
+    { id: 'text', label: 'Add text', icon: <Type /> },
+    { id: 'eraser', label: 'Erase', icon: <Eraser /> },
+  ] as const;
+
+  const gridSize = 22 * stageState.scale;
+  const toolButton = 'flex h-8 w-8 items-center justify-center rounded-[7px] text-ink-soft transition-colors hover:bg-subtle hover:text-ink [&_svg]:h-[17px] [&_svg]:w-[17px]';
+
   return (
-    <div className="w-full h-full flex flex-col bg-gray-100">
-      {/* Toolbar */}
-      {!isReadOnly && ( 
-      <div className="p-2 bg-gray-200 border-b border-gray-300 flex-shrink-0 flex items-center gap-2 flex-wrap">
-        <button onClick={() => setTool('select')} className={`px-3 py-1 text-sm rounded ${tool === 'select' ? 'bg-blue-600 text-white' : 'bg-gray-300'}`}>Select</button>
-        <button onClick={() => setTool('pen')} className={`px-3 py-1 text-sm rounded ${tool === 'pen' ? 'bg-purple-600 text-white' : 'bg-gray-300'}`}>Pencil</button>
-        <button onClick={() => setTool('text')} className={`px-3 py-1 text-sm rounded ${tool === 'text' ? 'bg-yellow-600 text-white' : 'bg-gray-300'}`}>Text</button>
-        <button onClick={() => setTool('eraser')} className={`px-3 py-1 text-sm rounded ${tool === 'eraser' ? 'bg-red-600 text-white' : 'bg-gray-300'}`}>Eraser</button>
-        <div className="w-px h-6 bg-gray-400 mx-2"></div>
-        <button onClick={() => addShape('rect')} className="bg-blue-500 hover:bg-blue-700 text-white font-bold py-1 px-3 rounded text-sm">Add Rectangle</button>
-        <button onClick={() => addShape('circle')} className="bg-green-500 hover:bg-green-700 text-white font-bold py-1 px-3 rounded text-sm">Add Circle</button>
-      </div>
+    <div className="relative h-full w-full overflow-hidden bg-paper" ref={containerRef}>
+      {/* Dot grid that pans and zooms with the board */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0"
+        style={{
+          backgroundImage: 'radial-gradient(circle, var(--ms-grid-dot) 1px, transparent 1.25px)',
+          backgroundSize: `${gridSize}px ${gridSize}px`,
+          backgroundPosition: `${stageState.x}px ${stageState.y}px`,
+        }}
+      />
+
+      {isLoading ? (
+        <p className="absolute inset-0 flex items-center justify-center text-[0.875rem] text-muted">Loading whiteboard…</p>
+      ) : (
+        <div className="relative">
+        <Stage
+          ref={stageRef}
+          width={width} height={height}
+          onMouseDown={isReadOnly ? undefined : handleMouseDown}
+          onMouseMove={isReadOnly ? undefined : handleMouseMove}
+          onMouseUp={isReadOnly ? undefined : handleMouseUp}
+          onWheel={handleWheel}
+          scaleX={stageState.scale}
+          scaleY={stageState.scale}
+          x={stageState.x}
+          y={stageState.y}
+          draggable={tool === 'select' && !editingText && !isDraggingShape}
+          onDragEnd={(e) => {
+            if (e.target === stageRef.current) {
+              setStageState({ ...stageState, x: e.target.x(), y: e.target.y() });
+            }
+          }}
+          className={getCursorStyle()}
+        >
+          <Layer>
+            {shapes.map((shape) => {
+              // The textarea covers the text that is being edited
+              if (editingText?.id === shape.id) return null;
+              return (
+                <MemoizedShape
+                  key={shape.id}
+                  shape={shape}
+                  isSelected={shape.id === selectedId}
+                  onSelect={() => setSelectedId(shape.id)}
+                  onChange={updateAndSendShape}
+                  onDelete={handleDeleteShape}
+                  onDblClick={handleTextDblClick}
+                  tool={tool}
+                  onShapeDragStart={() => setIsDraggingShape(true)}
+                  onShapeDragEnd={() => setIsDraggingShape(false)}
+                  isDraggable={!isReadOnly && tool === 'select'}
+                />
+              );
+            })}
+          </Layer>
+        </Stage>
+        </div>
       )}
 
-      {/* Canvas Area */}
-      <div className="w-full h-full flex-grow bg-white relative" ref={containerRef}>
-        {isLoading ? <p className="p-4 text-gray-500">Loading whiteboard...</p> : (
-          <Stage
-            ref={stageRef}
-            width={width} height={height}
-            onMouseDown={isReadOnly ? undefined :handleMouseDown}
-            onMouseMove={isReadOnly ? undefined : handleMouseMove}
-            onMouseUp={isReadOnly ? undefined :handleMouseUp}
-            onWheel={handleWheel}
-            scaleX={stageState.scale}
-            scaleY={stageState.scale}
-            x={stageState.x}
-            y={stageState.y}
-            draggable={tool === 'select' && !editingText && !isDraggingShape}
-            onDragEnd={(e) => {
-              if (e.target === stageRef.current) {
-                setStageState({ ...stageState, x: e.target.x(), y: e.target.y() });
-              }
-            }}
-            className={getCursorStyle()}
-          >
-            <Layer>
-              {shapes.map((shape) => {
-                // Don't render shape being edited, as the textarea covers it
-                if (editingText?.id === shape.id) return null;
-                // FIX: Use MemoizedShape for ALL shapes for consistent behavior
-                return (
-                  <MemoizedShape
-                    key={shape.id}
-                    shape={shape}
-                    isSelected={shape.id === selectedId}
-                    onSelect={() => setSelectedId(shape.id)}
-                    onChange={updateAndSendShape}
-                    onDelete={handleDeleteShape}
-                    onDblClick={handleTextDblClick}
-                    tool={tool}
-                    onShapeDragStart={() => setIsDraggingShape(true)}
-                    onShapeDragEnd={() => setIsDraggingShape(false)}
-                    isDraggable={!isReadOnly && tool === 'select'}
-                  />
-                );
-              })}
-            </Layer>
-          </Stage>
-        )}
-        {/* HTML Textarea for live editing */}
-        {editingText && (
-          <textarea
-            value={editingText.text}
-            onChange={handleTextChange}
-            onBlur={handleTextEditEnd}
-            autoFocus
-            style={{
-              position: 'absolute',
-              top: `${stageState.y + ((editingText.y || 0) * stageState.scale)}px`,
-              left: `${stageState.x + ((editingText.x || 0) * stageState.scale)}px`,
-              width: `${(editingText.width || 150) * stageState.scale}px`,
-              height: `${(editingText.height || 100) * stageState.scale}px`,
-              fontSize: `${(editingText.fontSize || 24) * stageState.scale}px`,
-              border: '1px solid #666',
-              margin: 0,
-              padding: '2px',
-              background: 'white',
-              color: 'black',
-              resize: 'none',
-              outline: 'none',
-              fontFamily: 'sans-serif',
-              transformOrigin: 'top left',
-              transform: `rotate(${(editingText.rotation || 0)}deg)`,
-            }}
-          />
-        )}
-        {/* --- NEW: Zoom Controls UI --- */}
-        {!isLoading && (
-          <div className="absolute bottom-4 right-4 bg-white bg-opacity-80 backdrop-blur-sm p-2 rounded-lg shadow-md flex items-center gap-2 text-sm">
-            <button title="Zoom Out" onClick={() => handleZoomControl('out')} className="w-7 h-7 flex items-center justify-center font-bold text-lg bg-gray-200 rounded hover:bg-gray-300">-</button>
-            <input
-              type="range"
-              min="0.2"
-              max="3"
-              step="0.01"
-              value={stageState.scale}
-              onChange={(e) => handleZoomControl('value', e.target.valueAsNumber)}
-              className="w-24"
-            />
-            <button title="Zoom In" onClick={() => handleZoomControl('in')} className="w-7 h-7 flex items-center justify-center font-bold text-lg bg-gray-200 rounded hover:bg-gray-300">+</button>
-            <button title="Reset Zoom" onClick={() => handleZoomControl('reset')} className="w-16 h-7 text-xs bg-gray-200 rounded hover:bg-gray-300">
-              {Math.round(stageState.scale * 100)}%
+      {/* Live text editing */}
+      {editingText && (
+        <textarea
+          value={editingText.text}
+          onChange={handleTextChange}
+          onBlur={handleTextEditEnd}
+          autoFocus
+          aria-label="Edit text"
+          style={{
+            position: 'absolute',
+            top: `${stageState.y + ((editingText.y || 0) * stageState.scale)}px`,
+            left: `${stageState.x + ((editingText.x || 0) * stageState.scale)}px`,
+            width: `${(editingText.width || 150) * stageState.scale}px`,
+            height: `${(editingText.height || 100) * stageState.scale}px`,
+            fontSize: `${(editingText.fontSize || 24) * stageState.scale}px`,
+            border: '1.5px solid #3355e6',
+            borderRadius: '4px',
+            margin: 0,
+            padding: '2px',
+            background: 'white',
+            color: 'black',
+            resize: 'none',
+            outline: 'none',
+            fontFamily: '"Instrument Sans Variable", sans-serif',
+            transformOrigin: 'top left',
+            transform: `rotate(${(editingText.rotation || 0)}deg)`,
+          }}
+        />
+      )}
+
+      {/* Tools */}
+      {isReadOnly ? (
+        <div className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1.5 text-[0.75rem] font-medium text-ink-soft shadow-pop">
+          <Eye className="h-3.5 w-3.5" aria-hidden />
+          View only
+        </div>
+      ) : (
+        <div
+          role="toolbar"
+          aria-label="Whiteboard tools"
+          className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-0.5 rounded-[11px] border border-line bg-raised p-1 shadow-pop"
+        >
+          {tools.map(t => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTool(t.id)}
+              aria-pressed={tool === t.id}
+              aria-label={t.label}
+              title={t.label}
+              className={clsx(toolButton, tool === t.id && '!bg-accent-soft !text-accent')}
+            >
+              {t.icon}
             </button>
-          </div>
-        )}
-      </div>
+          ))}
+          <span className="mx-1 h-5 w-px bg-line" aria-hidden />
+          <button type="button" onClick={() => addShape('rect')} className={toolButton} aria-label="Add rectangle" title="Add rectangle">
+            <Square />
+          </button>
+          <button type="button" onClick={() => addShape('circle')} className={toolButton} aria-label="Add circle" title="Add circle">
+            <CircleIcon />
+          </button>
+        </div>
+      )}
+
+      {/* Zoom */}
+      {!isLoading && (
+        <div className="absolute bottom-3 right-3 flex items-center rounded-[10px] border border-line bg-raised p-0.5 shadow-pop">
+          <button type="button" title="Zoom out" aria-label="Zoom out" onClick={() => handleZoomControl('out')} className={clsx(toolButton, 'h-7 w-7')}>
+            <Minus />
+          </button>
+          <button
+            type="button"
+            title="Reset zoom"
+            aria-label="Reset zoom to 100%"
+            onClick={() => handleZoomControl('reset')}
+            className="h-7 min-w-[3.25rem] rounded-[7px] px-1.5 text-[0.75rem] font-medium tabular-nums text-ink-soft transition-colors hover:bg-subtle hover:text-ink"
+          >
+            {Math.round(stageState.scale * 100)}%
+          </button>
+          <button type="button" title="Zoom in" aria-label="Zoom in" onClick={() => handleZoomControl('in')} className={clsx(toolButton, 'h-7 w-7')}>
+            <Plus />
+          </button>
+        </div>
+      )}
     </div>
   );
 };
