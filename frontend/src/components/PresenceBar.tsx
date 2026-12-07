@@ -1,59 +1,52 @@
-
 import React from 'react';
+import { Mic, PhoneOff, UserPlus } from 'lucide-react';
 import { type UserPresence } from '../types';
-import { FiMic, FiMicOff, FiUserPlus } from 'react-icons/fi';
+import { AvatarStack } from './ui/Avatar';
 
-// NEW: Added props to handle voice chat state and actions
 interface PresenceBarProps {
     users: UserPresence[];
     isInCall: boolean;
     onJoinLeaveCall: () => void;
-    // --- NEW PROPS ---
-    canInvite: boolean; // To control visibility
+    canInvite: boolean;
     onInviteClick: () => void;
 }
 
-const PresenceBar: React.FC<PresenceBarProps> = ({ users, isInCall, onJoinLeaveCall, canInvite, onInviteClick }) => {
-    return (
-        <div className="flex justify-between items-center p-2 bg-gray-700 rounded-lg min-h-[48px]">
-            <div className="flex gap-3 items-center">
-                <strong className="text-sm font-bold text-gray-200">Online:</strong>
-                {users.map(user => (
-                    <div
-                        key={user.userId}
-                        title={user.username}
-                        className="w-8 h-8 rounded-full bg-blue-500 text-white flex items-center justify-center font-bold uppercase text-sm ring-2 ring-gray-600"
-                    >
-                        {user.username.substring(0, 2)}
-                    </div>
-                ))}
-                {users.length === 0 && <span className="text-sm italic text-gray-400">Just you</span>}
-            </div><div className="flex items-center gap-3">
-                {canInvite && (
-                    <button
-                        onClick={onInviteClick}
-                        title="Invite to project"
-                        className="flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-md transition-colors bg-teal-600 hover:bg-teal-700 text-white"
-                    >
-                        <FiUserPlus />
-                        Invite
-                    </button>
-                )}
+/** Who's here, plus the invite and voice controls, for the workspace top bar. */
+const PresenceBar: React.FC<PresenceBarProps> = ({ users, isInCall, onJoinLeaveCall, canInvite, onInviteClick }) => (
+    <div className="flex items-center gap-2">
+        {users.length > 0 && (
+            <div className="mr-1 hidden md:block">
+                <AvatarStack people={users.map(u => ({ id: u.userId, name: u.username }))} />
+            </div>
+        )}
 
-                {/* NEW: Join/Leave Voice Chat Button */}
+        {canInvite && (
+            <button type="button" onClick={onInviteClick} className="btn btn-secondary btn-sm" title="Copy an invite link" aria-label="Invite">
+                <UserPlus />
+                <span className="hidden lg:inline">Invite</span>
+            </button>
+        )}
+
+        {isInCall ? (
+            <div className="flex h-8 items-center gap-2 rounded-[8px] bg-live-soft pl-2.5 pr-1" role="status">
+                <span className="live-dot" aria-hidden />
+                <span className="hidden text-[0.8125rem] font-semibold text-live sm:inline">In voice</span>
                 <button
+                    type="button"
                     onClick={onJoinLeaveCall}
-                    className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-md transition-colors ${isInCall
-                            ? 'bg-red-600 hover:bg-red-700 text-white'
-                            : 'bg-green-600 hover:bg-green-700 text-white'
-                        }`}
+                    className="btn btn-sm h-6 gap-1 rounded-[6px] bg-surface px-2 text-[0.75rem] text-danger shadow-[0_0_0_1px_var(--ms-line)] hover:bg-danger-soft"
                 >
-                    {isInCall ? <FiMicOff /> : <FiMic />}
-                    {isInCall ? 'Leave Call' : 'Join Voice'}
+                    <PhoneOff className="!h-3.5 !w-3.5" />
+                    Leave
                 </button>
             </div>
-        </div>
-    );
-};
+        ) : (
+            <button type="button" onClick={onJoinLeaveCall} className="btn btn-secondary btn-sm" aria-label="Join voice" title="Join voice">
+                <Mic />
+                <span className="hidden sm:inline">Join voice</span>
+            </button>
+        )}
+    </div>
+);
 
 export default PresenceBar;

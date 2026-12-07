@@ -1,32 +1,85 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import Split from 'react-split';
-import { Settings } from 'lucide-react';
+import clsx from 'clsx';
+import { ArrowLeft, Code2, FileCode2, FolderTree, Play, Save, Settings, Shapes } from 'lucide-react';
+import Editor, { type BeforeMount, type OnChange, type OnMount } from '@monaco-editor/react';
+import type * as monaco from 'monaco-editor';
 import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
 import useWebSocket from '../hooks/useWebSocket';
+import useMediaQuery from '../hooks/useMediaQuery';
 import PresenceBar from '../components/PresenceBar';
 import Whiteboard from '../components/Whiteboard';
 import FileExplorer from '../components/FileExplorer';
 import { type FileNodeData } from '../components/FileTreeNode';
+import { fileIcon } from '../components/fileIcon';
 import { type UserPresence } from '../types';
-import Editor, { type OnChange, type OnMount } from '@monaco-editor/react';
-import * as monaco from 'monaco-editor';
 import apiClient from '../api/axios';
-import '../styles/split.css';
+import { errorMessage } from '../api/errors';
 import { WebRTCCall } from '../components/WebRTCCall';
 import { useAuth } from '../contexts/AuthContext';
+import { useTheme } from '../contexts/theme';
+import { useToast } from '../contexts/toast';
+import { ThemeToggle } from '../components/ui/ThemeToggle';
+import { copyInviteLink } from '../components/inviteLink';
+
 export type CallState = 'idle' | 'connecting' | 'connected' | 'failed';
+type Role = 'owner' | 'editor' | 'viewer';
+type View = 'code' | 'whiteboard';
+
+const ROLE_LABEL: Record<Role, string> = { owner: 'Owner', editor: 'Can edit', viewer: 'View only' };
+
+// Editor themes that sit on the app's own surfaces.
+const defineEditorThemes: BeforeMount = m => {
+    m.editor.defineTheme('meetspace-light', {
+        base: 'vs',
+        inherit: true,
+        rules: [{ token: 'comment', foreground: '8a919c', fontStyle: 'italic' }],
+        colors: {
+            'editor.background': '#ffffff',
+            'editorLineNumber.foreground': '#b3b9c2',
+            'editorLineNumber.activeForeground': '#17191e',
+            'editor.lineHighlightBackground': '#f4f5f7',
+            'editor.lineHighlightBorder': '#00000000',
+            'editor.selectionBackground': '#3355e626',
+            'editorIndentGuide.background1': '#eceef1',
+            'editorCursor.foreground': '#3355e6',
+            'editorWidget.background': '#ffffff',
+            'editorWidget.border': '#e3e6ea',
+        },
+    });
+    m.editor.defineTheme('meetspace-dark', {
+        base: 'vs-dark',
+        inherit: true,
+        rules: [{ token: 'comment', foreground: '6f7682', fontStyle: 'italic' }],
+        colors: {
+            'editor.background': '#1a1d22',
+            'editorLineNumber.foreground': '#4d535d',
+            'editorLineNumber.activeForeground': '#eceef2',
+            'editor.lineHighlightBackground': '#21252b',
+            'editor.lineHighlightBorder': '#00000000',
+            'editor.selectionBackground': '#7a93ff33',
+            'editorIndentGuide.background1': '#262a31',
+            'editorCursor.foreground': '#7a93ff',
+            'editorWidget.background': '#21252b',
+            'editorWidget.border': '#2c3139',
+        },
+    });
+};
 
 const ProjectWorkspacePage: React.FC = () => {
     const navigate = useNavigate();
     const { projectId } = useParams<{ projectId: string }>();
     const { user } = useAuth();
+    const { theme } = useTheme();
+    const { showToast } = useToast();
     const userId = user?.id || '';
-    const [activeView, setActiveView] = useState<'code' | 'whiteboard'>('code');
+    const [activeView, setActiveView] = useState<View>('code');
     const { messages, isConnected, sendMessage } = useWebSocket(projectId);
 
+    const [projectName, setProjectName] = useState<string>('');
     const [onlineUsers, setOnlineUsers] = useState<UserPresence[]>([]);
-    const [output, setOutput] = useState<string>("");
+    const [output, setOutput] = useState<string>('');
     const [isExecuting, setIsExecuting] = useState(false);
 
     const [activeFile, setActiveFile] = useState<FileNodeData | null>(null);
@@ -37,26 +90,25 @@ const ProjectWorkspacePage: React.FC = () => {
 
     const [isInCall, setIsInCall] = useState(false);
     const [callId, setCallId] = useState(0);
-
-    const [userRole, setUserRole] = useState<'owner' | 'editor' | 'viewer' | null>(null);
-
+    const [userRole, setUserRole] = useState<Role | null>(null);
     const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
-    // Fetch the role when the component mounts
-    useEffect(() => {
-        if (projectId) {
-            apiClient.get(`/project/${projectId}/role`)
-                .then(response => {
+    const isNarrow = useMediaQuery('(max-width: 767px)');
+    const [showFiles, setShowFiles] = useState(false);
 
-                    setUserRole(response.data.role);
-                })
-                .catch(error => {
-                    console.error("Failed to fetch user role", error);
-                    // Maybe show an error message or redirect
-                });
-        }
+    useEffect(() => {
+        if (!projectId) return;
+        apiClient
+            .get(`/project/${projectId}/role`)
+            .then(response => setUserRole(response.data.role))
+            .catch(error => console.error('Failed to fetch user role', error));
+        apiClient
+            .get<{ id: string; name: string }[] | null>('/projects')
+            .then(response => setProjectName(response.data?.find(p => p.id === projectId)?.name ?? ''))
+            .catch(() => setProjectName(''));
     }, [projectId]);
 
     const isEditorOrOwner = userRole === 'owner' || userRole === 'editor';
+
     useEffect(() => {
         const latestMessage = messages.at(-1);
         if (!latestMessage) return;
@@ -65,17 +117,16 @@ const ProjectWorkspacePage: React.FC = () => {
             case 'presence_update':
                 setOnlineUsers(latestMessage.payload.users);
                 break;
-            case "file_created": case "file_renamed":
+            case 'file_created':
+            case 'file_renamed':
                 setRefetchTrigger(c => c + 1);
                 break;
-            case "file_deleted":
-                const deletedFileId = latestMessage.payload.id;
+            case 'file_deleted': {
                 setRefetchTrigger(c => c + 1);
-                if (activeFile?.id === deletedFileId) {
-                    setActiveFile(null);
-                }
+                if (activeFile?.id === latestMessage.payload.id) setActiveFile(null);
                 break;
-            case "editor_update":
+            }
+            case 'editor_update': {
                 const { fileId, content } = latestMessage.payload;
                 if (activeFile?.id === fileId) {
                     setEditorContent(content);
@@ -87,24 +138,24 @@ const ProjectWorkspacePage: React.FC = () => {
                     }
                 }
                 break;
-            case "permission_updated":
-                const newRole = latestMessage.payload.newRole;
-                alert(`Your role has been changed to: ${newRole}.`);
+            }
+            case 'permission_updated': {
+                const newRole: Role = latestMessage.payload.newRole;
+                showToast(`The owner changed your access to: ${ROLE_LABEL[newRole] ?? newRole}`, 'info');
                 setUserRole(newRole);
                 break;
-
-            case "force_disconnect":
-                alert(latestMessage.payload.reason);
+            }
+            case 'force_disconnect':
+                showToast(latestMessage.payload.reason, 'info');
                 navigate('/dashboard');
                 break;
         }
-    }, [messages, activeFile]);
+    }, [messages, activeFile, navigate, showToast]);
 
     const handleProjectDeleted = () => {
-        alert("This project has been deleted. You will be redirected to your dashboard.");
         setIsSettingsModalOpen(false);
         navigate('/dashboard');
-    }
+    };
 
     const handleJoinLeaveCall = () => {
         setIsInCall(prev => {
@@ -113,205 +164,327 @@ const ProjectWorkspacePage: React.FC = () => {
         });
     };
 
-    const handleInviteClick = async () => {
-        if (!projectId) return;
-
-        try {
-            const response = await apiClient.post(`/project/${projectId}/invites`);
-            const { inviteCode } = response.data;
-            // Create a full URL for sharing
-            const inviteLink = `${window.location.origin}/invite/${inviteCode}`;
-
-            // Copy to clipboard and alert the user
-            await navigator.clipboard.writeText(inviteLink);
-            alert(`Invite link copied to clipboard!\n${inviteLink}`);
-        } catch (error) {
-            console.error("Failed to create invite:", error);
-            alert("Failed to create invite link. You might not have permission.");
-        }
-    };
-
     const handleFileSelect = (file: FileNodeData | null) => {
-        if (!file) { setActiveFile(null); return; }
+        if (!file) {
+            setActiveFile(null);
+            return;
+        }
         if (activeFile?.id === file.id) return;
         setActiveFile(file);
         setEditorContent(null);
-        sendMessage({ type: "request_file_content", payload: { fileId: file.id } });
+        sendMessage({ type: 'request_file_content', payload: { fileId: file.id } });
     };
 
-    const handleEditorChange: OnChange = (value) => {
+    const handleEditorChange: OnChange = value => {
         if (isApplyingRemoteChange.current) {
             isApplyingRemoteChange.current = false;
             return;
         }
         if (activeFile && value !== undefined) {
             setEditorContent(value);
-            sendMessage({ type: "editor_update", payload: { fileId: activeFile.id, content: value } });
+            sendMessage({ type: 'editor_update', payload: { fileId: activeFile.id, content: value } });
         }
     };
 
     const handleRunCode = async () => {
         if (!activeFile || activeFile.isFolder || !editorRef.current) return;
         setIsExecuting(true);
-        setOutput("");
+        setOutput('');
         const code = editorRef.current.getValue();
         try {
             const response = await apiClient.post(`/project/${projectId}/execute`, { language: 'javascript', code });
             setOutput(response.data.output);
-        } catch (error: any) {
-            setOutput(error.response?.data?.message || "An error occurred during execution.");
+        } catch (error) {
+            setOutput(errorMessage(error, 'The code could not be run. Try again.'));
         } finally {
             setIsExecuting(false);
         }
     };
 
-    const handleEditorMount: OnMount = (editor) => {
-        editorRef.current = editor;
-        editor.focus();
-    };
-
     const handleSaveCode = async () => {
-        if (!activeFile || editorContent === null) return;
+        if (!activeFile || editorContent === null || !isEditorOrOwner) return;
         try {
             await apiClient.put(`/file/${activeFile.id}/content`, { content: editorContent });
-            console.log("File saved!");
-        } catch {
-            alert("Could not save file.");
+            showToast(`Saved ${activeFile.name}`);
+        } catch (error) {
+            showToast(errorMessage(error, `Couldn't save ${activeFile.name}. Check your connection and try again.`), 'error');
         }
     };
 
-    return (
-        <div className="flex flex-col h-full bg-gradient-to-br from-gray-900 to-black text-white">
-            {/* Top bar */}
-            <div className="p-3 flex-shrink-0 bg-gradient-to-r from-gray-800 to-gray-900 border-b border-gray-700 shadow-md">
-                <div className="flex justify-between items-center mb-2">
-                    <div className="flex items-center gap-4">
-                        <h1 className="text-2xl font-extrabold tracking-tight">Project Workspace</h1>
-                        <div className="flex items-center gap-1 rounded-lg bg-gray-700/60 p-1">
-                            {['code', 'whiteboard'].map(view => (
-                                <button
-                                    key={view}
-                                    onClick={() => setActiveView(view as any)}
-                                    className={`px-4 py-1 text-sm font-medium rounded-md transition-all ${activeView === view
-                                        ? 'bg-blue-600 shadow-lg'
-                                        : 'text-gray-300 hover:bg-gray-600/70'
-                                        }`}
-                                >
-                                    {view.charAt(0).toUpperCase() + view.slice(1)}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                    <div className="flex items-center gap-4">
-                        {activeView === 'code' && (
-                            <>
-                                <button onClick={handleSaveCode} disabled={!isEditorOrOwner} className="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 font-semibold transition">💾 Save</button>
-                                <button
-                                    onClick={handleRunCode}
-                                    disabled={isExecuting || !isEditorOrOwner}
-                                    className={`px-4 py-2 rounded font-semibold transition ${isExecuting ? 'bg-gray-500' : 'bg-green-600 hover:bg-green-700'
-                                        }`}
-                                >
-                                    {isExecuting ? 'Running...' : '▶ Run'}
-                                </button>
-                            </>
-                        )}
-                        <div className="text-right text-xs text-gray-400 leading-tight">
-                            <p>Project ID: {projectId}</p>
-                            <p>Connection: <span className={isConnected ? 'text-green-500' : 'text-red-500'}>{isConnected ? 'Connected' : 'Disconnected'}</span></p>
-                        </div>
+    // Ctrl/Cmd+S saves; the ref keeps the shortcut pointed at the latest handler.
+    const saveRef = useRef(handleSaveCode);
+    saveRef.current = handleSaveCode;
 
-                        {userRole === 'owner' && (
-                            <button
-                                onClick={() => setIsSettingsModalOpen(true)}
-                                className="p-2 rounded-full bg-gray-600 hover:bg-gray-700 transition"
-                                title="Project Settings"
-                            >
-                                <Settings size={20} />
-                            </button>
-                        )}
-                    </div>
-                </div>
+    const handleEditorMount: OnMount = (editor, m) => {
+        editorRef.current = editor;
+        editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.KeyS, () => saveRef.current());
+        editor.focus();
+        // Re-measure once the code font has loaded so the cursor lines up.
+        document.fonts?.ready.then(() => m.editor.remeasureFonts());
+    };
 
-                {isInCall && user && (
-                    <WebRTCCall
-                        userId={userId}
-                        key={callId}
-                        messages={messages}
-                        sendMessage={sendMessage}
-                        onCallEnd={() => setIsInCall(false)}
-                    />
+    const title = projectName || 'Project';
+
+    const filesPanel = projectId ? (
+        <FileExplorer
+            projectId={projectId}
+            onFileSelect={file => {
+                handleFileSelect(file);
+                if (file && !file.isFolder) setShowFiles(false);
+            }}
+            sendMessage={sendMessage}
+            refetchTrigger={refetchTrigger}
+            activeFileId={activeFile?.id || null}
+            isReadOnly={!isEditorOrOwner}
+        />
+    ) : null;
+
+    const editorPanel = (
+        <section className={clsx('flex min-w-0 flex-col bg-surface', isNarrow && 'flex-1')} aria-label="Editor">
+            <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line pl-3.5 pr-1.5">
+                {isNarrow && (
+                    <button
+                        type="button"
+                        onClick={() => setShowFiles(v => !v)}
+                        aria-expanded={showFiles}
+                        className="btn btn-ghost btn-icon btn-sm -ml-2 shrink-0"
+                        aria-label={showFiles ? 'Hide files' : 'Show files'}
+                        title={showFiles ? 'Hide files' : 'Show files'}
+                    >
+                        <FolderTree />
+                    </button>
                 )}
-
-                <PresenceBar 
-                    canInvite={userRole === 'owner'}
-                    onInviteClick={handleInviteClick} users={onlineUsers} isInCall={isInCall} onJoinLeaveCall={handleJoinLeaveCall} />
+                <span className="flex min-w-0 flex-1 items-center gap-2 text-[0.8125rem] font-medium">
+                    {activeFile ? (
+                        <>
+                            {fileIcon(activeFile.name, 'h-4 w-4 shrink-0 text-accent')}
+                            <span className="truncate">{activeFile.name}</span>
+                        </>
+                    ) : (
+                        <span className="text-muted">No file open</span>
+                    )}
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                    <button
+                        type="button"
+                        onClick={handleSaveCode}
+                        disabled={!isEditorOrOwner || !activeFile || editorContent === null}
+                        className="btn btn-ghost btn-sm"
+                        title="Save (Ctrl+S)"
+                    >
+                        <Save />
+                        Save
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleRunCode}
+                        disabled={isExecuting || !isEditorOrOwner || !activeFile || editorContent === null}
+                        className="btn btn-primary btn-sm"
+                    >
+                        {isExecuting ? <span className="spinner" aria-hidden /> : <Play className="fill-current" />}
+                        {isExecuting ? 'Running…' : 'Run'}
+                    </button>
+                </div>
             </div>
 
-            {/* Workspace with draggable file explorer */}
-            <Split className="flex-grow flex border-t border-gray-700 overflow-hidden"
-                sizes={[20, 80]} minSize={200} gutterSize={6} direction="horizontal">
-                <div className="bg-gray-850 border-r border-gray-700 overflow-y-auto">
-                    {projectId && (
-                        <FileExplorer
-                            projectId={projectId}
-                            onFileSelect={handleFileSelect}
-                            sendMessage={sendMessage}
-                            refetchTrigger={refetchTrigger}
-                            activeFileId={activeFile?.id || null}
-                            isReadOnly={!isEditorOrOwner}
+            <div className="relative min-h-0 flex-1">
+                {!activeFile && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
+                        <span className="flex h-11 w-11 items-center justify-center rounded-full bg-subtle text-muted">
+                            <FileCode2 className="h-5 w-5" aria-hidden />
+                        </span>
+                        <p className="mt-4 font-medium">Open a file to start editing</p>
+                        <p className="mt-1 max-w-[20rem] text-[0.8125rem] text-muted">
+                            {isEditorOrOwner
+                                ? 'Pick one from Files or create a new one. Edits show up for everyone as you type.'
+                                : 'Pick one from Files to read it. You can view this project but not edit it.'}
+                        </p>
+                    </div>
+                )}
+                {activeFile && editorContent === null && (
+                    <div className="absolute inset-0 flex items-center justify-center gap-2 text-[0.875rem] text-muted">
+                        <span className="spinner" aria-hidden />
+                        Opening {activeFile.name}…
+                    </div>
+                )}
+                {activeFile && editorContent !== null && (
+                    <div className="absolute inset-0">
+                        <Editor
+                            key={activeFile.id}
+                            height="100%"
+                            language="javascript"
+                            theme={theme === 'dark' ? 'meetspace-dark' : 'meetspace-light'}
+                            beforeMount={defineEditorThemes}
+                            onMount={handleEditorMount}
+                            onChange={handleEditorChange}
+                            value={editorContent}
+                            loading={<span className="spinner text-muted" aria-label="Loading editor" />}
+                            options={{
+                                readOnly: !isEditorOrOwner,
+                                fontFamily: '"JetBrains Mono Variable", ui-monospace, Menlo, monospace',
+                                fontSize: 13,
+                                lineHeight: 21,
+                                fontLigatures: false,
+                                minimap: { enabled: false },
+                                padding: { top: 14, bottom: 14 },
+                                scrollBeyondLastLine: false,
+                                overviewRulerBorder: false,
+                                hideCursorInOverviewRuler: true,
+                                renderLineHighlight: 'line',
+                                cursorBlinking: 'smooth',
+                                smoothScrolling: true,
+                                lineNumbersMinChars: 3,
+                                scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
+                            }}
                         />
-                    )}
-                </div>
-                <div className="flex flex-col">
-                    {activeView === 'code' && (
-                        <Split className="flex h-full" sizes={[70, 30]} minSize={200} gutterSize={8} direction="horizontal">
-                            <div className="h-full relative bg-gray-900 rounded-tl-lg">
-                                {!activeFile && (
-                                    <div className="absolute inset-0 flex items-center justify-center text-gray-500">
-                                        Select a file to begin editing.
-                                    </div>
-                                )}
-                                {activeFile && editorContent === null && (
-                                    <div className="absolute inset-0 flex items-center justify-center text-gray-500">
-                                        Loading {activeFile.name}...
-                                    </div>
-                                )}
-                                {activeFile && editorContent !== null && (
-                                    <Editor
-                                        options={{
-                                            readOnly: !isEditorOrOwner
-                                        }}
-                                        key={activeFile.id}
-                                        height="100%"
-                                        language="javascript"
-                                        theme="vs-dark"
-                                        onMount={handleEditorMount}
-                                        onChange={handleEditorChange}
-                                        value={editorContent}
-                                    />
-                                )}
-                            </div>
-                            <div className="h-full flex flex-col bg-gray-950 p-3 overflow-y-auto rounded-tr-lg">
-                                <h3 className="text-sm font-bold mb-2">Output</h3>
-                                <pre className="text-sm text-gray-300 whitespace-pre-wrap">{output || "Click 'Run' to see output."}</pre>
-                            </div>
-                        </Split>
-                    )}
-                    {activeView === 'whiteboard' && (
-                        <Whiteboard isReadOnly={!isEditorOrOwner} projectId={projectId} sendMessage={sendMessage} messages={messages} />
-                    )}
+                    </div>
+                )}
+            </div>
+        </section>
+    );
 
-                    {/* We create a minimal `project` object for the modal to use */}
-                    <ProjectSettingsModal
-                        isOpen={isSettingsModalOpen}
-                        onRequestClose={() => setIsSettingsModalOpen(false)}
-                        project={projectId ? { id: projectId, name: 'Current Project' } : null}
-                        currentUser={user}
-                        onProjectDeleted={handleProjectDeleted}
-                    />
+    const outputPanel = (
+        <section className={clsx('flex min-w-0 flex-col bg-surface', isNarrow && 'h-40 shrink-0 border-t border-line')} aria-label="Output">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-line pl-3.5 pr-1.5">
+                <h2 className="text-[0.8125rem] font-semibold">Output</h2>
+                {output && !isExecuting && (
+                    <button type="button" onClick={() => setOutput('')} className="btn btn-ghost btn-sm h-7 text-muted">
+                        Clear
+                    </button>
+                )}
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3">
+                {isExecuting ? (
+                    <p className="flex items-center gap-2 text-[0.8125rem] text-muted">
+                        <span className="spinner" aria-hidden />
+                        Running {activeFile?.name}…
+                    </p>
+                ) : output ? (
+                    <pre className="whitespace-pre-wrap break-words font-mono text-[0.78rem] leading-[1.7] text-ink-soft">{output}</pre>
+                ) : (
+                    <p className="text-[0.8125rem] text-muted">Run a file to see its output here.</p>
+                )}
+            </div>
+        </section>
+    );
+
+    const whiteboardPanel = (
+        <Whiteboard isReadOnly={!isEditorOrOwner} projectId={projectId} sendMessage={sendMessage} messages={messages} />
+    );
+
+
+    return (
+        <div className="flex h-dvh flex-col bg-canvas text-ink">
+            {/* Top bar */}
+            <header className="grid h-14 shrink-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 border-b border-line bg-surface px-2 sm:gap-3 sm:px-3 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                    <Link to="/dashboard" className="btn btn-ghost btn-icon btn-sm shrink-0" aria-label="All projects" title="All projects">
+                        <ArrowLeft />
+                    </Link>
+                    <span className="h-5 w-px shrink-0 bg-line" aria-hidden />
+                    <h1 className="truncate pl-1.5 text-[0.9375rem] font-semibold tracking-[-0.01em]" title={title}>
+                        {title}
+                    </h1>
+                    {userRole === 'viewer' && <span className="badge ml-1 shrink-0">View only</span>}
                 </div>
-            </Split>
+
+                <div className="segmented" role="group" aria-label="Workspace view">
+                    <button type="button" aria-pressed={activeView === 'code'} onClick={() => setActiveView('code')} aria-label="Code" title="Code">
+                        <Code2 aria-hidden />
+                        <span className="hidden sm:inline">Code</span>
+                    </button>
+                    <button type="button" aria-pressed={activeView === 'whiteboard'} onClick={() => setActiveView('whiteboard')} aria-label="Whiteboard" title="Whiteboard">
+                        <Shapes aria-hidden />
+                        <span className="hidden sm:inline">Whiteboard</span>
+                    </button>
+                </div>
+
+                <div className="flex min-w-0 items-center justify-end gap-1 sm:gap-1.5">
+                    <PresenceBar
+                        canInvite={userRole === 'owner'}
+                        onInviteClick={() => projectId && copyInviteLink(projectId, showToast)}
+                        users={onlineUsers}
+                        isInCall={isInCall}
+                        onJoinLeaveCall={handleJoinLeaveCall}
+                    />
+                    <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" aria-hidden />
+                    {userRole === 'owner' && (
+                        <button
+                            type="button"
+                            onClick={() => setIsSettingsModalOpen(true)}
+                            className="btn btn-ghost btn-icon btn-sm"
+                            title="Project settings"
+                            aria-label="Project settings"
+                        >
+                            <Settings />
+                        </button>
+                    )}
+                    <ThemeToggle />
+                </div>
+            </header>
+
+            {isInCall && user && (
+                <WebRTCCall
+                    userId={userId}
+                    key={callId}
+                    messages={messages}
+                    sendMessage={sendMessage}
+                    onCallEnd={() => setIsInCall(false)}
+                />
+            )}
+
+            {/* Files | editor + output, or whiteboard */}
+            {isNarrow ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                    {showFiles && <div className="max-h-[42%] shrink-0 overflow-hidden border-b border-line">{filesPanel}</div>}
+                    {activeView === 'code' ? (
+                        <>
+                            <div className="flex min-h-0 flex-1">{editorPanel}</div>
+                            {outputPanel}
+                        </>
+                    ) : (
+                        whiteboardPanel
+                    )}
+                </div>
+            ) : (
+                <Split className="flex min-h-0 flex-1" sizes={[18, 82]} minSize={[190, 420]} gutterSize={6} direction="horizontal">
+                    <aside className="min-w-0 overflow-hidden" aria-label="Files">
+                        {filesPanel}
+                    </aside>
+                    <div className="flex min-w-0 flex-col">
+                        {activeView === 'code' ? (
+                            <Split className="flex h-full" sizes={[68, 32]} minSize={[320, 220]} gutterSize={6} direction="horizontal">
+                                {editorPanel}
+                                {outputPanel}
+                            </Split>
+                        ) : (
+                            whiteboardPanel
+                        )}
+                    </div>
+                </Split>
+            )}
+
+            {/* Status bar */}
+            <footer className="flex h-7 shrink-0 items-center justify-between gap-4 border-t border-line bg-surface px-3.5 text-[0.75rem] text-muted">
+                <span className="flex min-w-0 items-center gap-1.5" role="status">
+                    <span className={clsx('h-1.5 w-1.5 shrink-0 rounded-full', isConnected ? 'bg-live' : 'bg-danger')} aria-hidden />
+                    <span className="truncate">{isConnected ? 'Connected' : 'Disconnected. Refresh the page to reconnect.'}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-4">
+                    {onlineUsers.length > 0 && <span>{onlineUsers.length} online</span>}
+                    {activeView === 'code' && activeFile && <span>JavaScript</span>}
+                    {userRole && <span>{ROLE_LABEL[userRole]}</span>}
+                </span>
+            </footer>
+
+            <ProjectSettingsModal
+                isOpen={isSettingsModalOpen}
+                onRequestClose={() => setIsSettingsModalOpen(false)}
+                project={projectId ? { id: projectId, name: projectName || title } : null}
+                currentUser={user}
+                onProjectDeleted={handleProjectDeleted}
+                onProjectRenamed={(_, name) => setProjectName(name)}
+            />
         </div>
     );
 };

@@ -1,9 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { useAuth } from '../contexts/AuthContext';
-import apiClient from '../api/axios';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { UserPlus, Settings } from 'lucide-react';
-import { ProjectSettingsModal } from '../components/ProjectSettingsModal'; // Import the new modal
+import { FolderPlus, Link2, Plus, Settings } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/toast';
+import apiClient from '../api/axios';
+import { errorMessage } from '../api/errors';
+import { AppHeader } from '../components/AppHeader';
+import { ProjectSettingsModal } from '../components/ProjectSettingsModal';
+import { copyInviteLink } from '../components/inviteLink';
 
 interface Project {
     id: string;
@@ -11,160 +15,168 @@ interface Project {
     createdAt: string;
 }
 
+const formatDate = (iso: string) =>
+    new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
 const DashboardPage: React.FC = () => {
-    const { user, logout } = useAuth();
+    const { user } = useAuth();
+    const { showToast } = useToast();
     const [projects, setProjects] = useState<Project[]>([]);
     const [newProjectName, setNewProjectName] = useState('');
+    const [isCreating, setIsCreating] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-    const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+    const [loadError, setLoadError] = useState<string | null>(null);
     const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+    const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
-    const fetchProjects = async () => {
+    const fetchProjects = useCallback(async () => {
         try {
             setIsLoading(true);
-            const response = await apiClient.get<Project[]>('/projects');
-            setProjects(response.data);
-            setError(null);
+            const response = await apiClient.get<Project[] | null>('/projects');
+            setProjects(response.data ?? []);
+            setLoadError(null);
         } catch (err) {
-            setError('Failed to fetch projects.');
-            console.error(err);
+            setLoadError(errorMessage(err, "Couldn't load your projects."));
         } finally {
             setIsLoading(false);
         }
-    };
-
-    const handleCreateInvite = async (projectId: string, event: React.MouseEvent) => {
-        event.preventDefault();
-        event.stopPropagation();
-
-        try {
-            const response = await apiClient.post(`/project/${projectId}/invites`);
-            const { inviteCode } = response.data;
-            const link = `${window.location.origin}/invite/${inviteCode}`;
-            await navigator.clipboard.writeText(link);
-            alert(`Invite link copied to clipboard!\n${link}`);
-        } catch (error) {
-            console.error("Failed to create invite:", error);
-            alert("Failed to create invite. Only project owners can generate invites.");
-        }
-    };
+    }, []);
 
     useEffect(() => {
         fetchProjects();
-    }, []);
+    }, [fetchProjects]);
 
     const handleCreateProject = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!newProjectName.trim()) return;
-
+        const name = newProjectName.trim();
+        if (!name) return;
+        setIsCreating(true);
         try {
-            await apiClient.post('/projects', { name: newProjectName });
+            await apiClient.post('/projects', { name });
             setNewProjectName('');
+            showToast(`Created ${name}`);
             fetchProjects();
         } catch (err) {
-            setError('Failed to create project.');
-            console.error(err);
+            showToast(errorMessage(err, "Couldn't create the project. Try again."), 'error');
+        } finally {
+            setIsCreating(false);
         }
     };
 
-    const openSettingsModal = (project: Project, event: React.MouseEvent) => {
-        event.preventDefault();
-        event.stopPropagation();
-        setSelectedProject(project);
-        setIsSettingsModalOpen(true);
-    };
-
-    const handleProjectDeleted = (projectId: string) => {
-        setProjects(prev => prev.filter(p => p.id !== projectId));
-    };
-
     return (
-        <div className="min-h-screen bg-gradient-to-br from-gray-900 to-black text-white px-6 py-8">
-            {/* Header */}
-            <div className="flex justify-between items-center mb-8">
-                <h1 className="text-3xl font-extrabold tracking-tight">
-                    Welcome, {user?.username}
-                </h1>
-                <button
-                    onClick={logout}
-                    className="bg-red-600 hover:bg-red-700 px-5 py-2 rounded-lg shadow-md transition-all hover:shadow-red-500/30"
-                >
-                    Logout
-                </button>
-            </div>
+        <div className="min-h-dvh bg-canvas">
+            <AppHeader />
 
-            {/* Accent line */}
-            <div className="h-1 w-full bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-full mb-8" />
+            <main className="mx-auto max-w-[56rem] px-4 pb-20 pt-10 sm:px-6">
+                <h1 className="text-[1.625rem] font-semibold tracking-[-0.02em]">Projects</h1>
+                <p className="mt-1 text-[0.9375rem] text-muted">
+                    {user ? `Hi ${user.username}. ` : ''}Open a project to code, sketch and talk with your team.
+                </p>
 
-            {/* Create Project Form */}
-            <h2 className="text-xl font-semibold mb-4">Create a New Project</h2>
-            <form onSubmit={handleCreateProject} className="flex gap-3 mb-10">
-                <input
-                    type="text"
-                    value={newProjectName}
-                    onChange={(e) => setNewProjectName(e.target.value)}
-                    placeholder="Enter project name"
-                    className="flex-grow px-4 py-2 rounded-lg bg-gray-800 border border-gray-700 text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
-                />
-                <button
-                    type="submit"
-                    className="bg-blue-600 hover:bg-blue-700 px-6 py-2 rounded-lg font-semibold shadow-md hover:shadow-blue-500/30 transition-transform transform hover:scale-105"
-                >
-                    Create
-                </button>
-            </form>
+                <form onSubmit={handleCreateProject} className="mt-7 flex max-w-[34rem] gap-2">
+                    <label htmlFor="new-project" className="sr-only">New project name</label>
+                    <input
+                        id="new-project"
+                        type="text"
+                        value={newProjectName}
+                        onChange={e => setNewProjectName(e.target.value)}
+                        placeholder="New project name"
+                        className="field-input"
+                    />
+                    <button type="submit" className="btn btn-primary h-10 shrink-0" disabled={!newProjectName.trim() || isCreating}>
+                        {isCreating ? <span className="spinner" aria-hidden /> : <Plus />}
+                        <span className="sm:hidden">Create</span>
+                        <span className="hidden sm:inline">Create project</span>
+                    </button>
+                </form>
 
-            {/* Project List */}
-            <h2 className="text-xl font-semibold mb-4">Your Projects</h2>
-            {isLoading && <p className="text-gray-400">Loading projects...</p>}
-            {error && <p className="text-red-400">{error}</p>}
-            {!isLoading && (!projects || projects.length === 0) && (
-                <p className="text-gray-400">You don't have any projects yet. Create one above!</p>
-            )}
-
-            <ul className="space-y-4">
-                {projects.map((project) => (
-                    <li
-                        key={project.id}
-                        className="bg-gray-800/80 border border-gray-700 rounded-lg shadow-lg hover:shadow-xl hover:border-blue-500/70 transition-all duration-200 p-4 flex items-center justify-between group"
-                    >
-                        <Link to={`/projects/${project.id}`} className="flex flex-col">
-                            <h3 className="text-lg font-medium group-hover:text-blue-400 transition-colors">
-                                {project.name}
-                            </h3>
-                            <small className="text-gray-400">
-                                Created: {new Date(project.createdAt).toLocaleString()}
-                            </small>
-                        </Link>
-                        <div className="flex items-center gap-2">
-                            <button
-                                onClick={(e) => handleCreateInvite(project.id, e)}
-                                className="ml-4 bg-teal-600 hover:bg-teal-700 p-2 rounded-full shadow hover:shadow-teal-500/30 transition-transform transform hover:scale-110"
-                                title="Invite"
-                            >
-                                <UserPlus className="w-5 h-5 text-white" />
-                            </button>
-                            <button
-                                onClick={(e) => openSettingsModal(project, e)}
-                                className="ml-4 bg-gray-600 hover:bg-gray-700 p-2 rounded-full shadow hover:shadow-gray-500/30 transition-transform transform hover:scale-110"
-                                title="Settings"
-                            >
-                                <Settings className="w-5 h-5 text-white" />
-                            </button>
+                <section aria-label="Your projects" className="mt-8 overflow-hidden rounded-xl border border-line bg-surface">
+                    {isLoading && projects.length === 0 && (
+                        <div aria-busy="true" aria-label="Loading projects">
+                            {[0, 1, 2].map(i => (
+                                <div key={i} className="flex items-center gap-3.5 border-b border-line px-4 py-3.5 last:border-b-0">
+                                    <span className="h-9 w-9 rounded-lg bg-subtle" />
+                                    <span className="flex-1 space-y-2">
+                                        <span className="block h-3 w-40 rounded bg-subtle" />
+                                        <span className="block h-2.5 w-24 rounded bg-subtle" />
+                                    </span>
+                                </div>
+                            ))}
                         </div>
-                    </li>
-                ))}
-            </ul>
+                    )}
 
+                    {loadError && !isLoading && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-6">
+                            <p className="text-[0.875rem] text-ink">{loadError}</p>
+                            <button type="button" onClick={fetchProjects} className="btn btn-secondary btn-sm">Try again</button>
+                        </div>
+                    )}
 
-            {/* Add the modal to the component's return */}
+                    {!isLoading && !loadError && projects.length === 0 && (
+                        <div className="flex flex-col items-center px-6 py-16 text-center">
+                            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-subtle text-muted">
+                                <FolderPlus className="h-5 w-5" aria-hidden />
+                            </span>
+                            <p className="mt-4 font-medium text-ink">No projects yet</p>
+                            <p className="mt-1 max-w-[22rem] text-[0.875rem] text-muted">
+                                Name your first project above to create it, or open an invite link from a teammate.
+                            </p>
+                        </div>
+                    )}
+
+                    {projects.map(project => (
+                        <div
+                            key={project.id}
+                            className="group relative flex items-center gap-3.5 border-b border-line px-4 py-3 transition-colors last:border-b-0 hover:bg-subtle/60 has-[a:focus-visible]:bg-subtle/60 has-[a:focus-visible]:shadow-[inset_0_0_0_2px_var(--ms-accent)]"
+                        >
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line bg-canvas text-[0.8125rem] font-semibold uppercase text-ink-soft">
+                                {project.name.trim().charAt(0) || '#'}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                                <Link
+                                    to={`/projects/${project.id}`}
+                                    className="block truncate font-medium text-ink outline-none after:absolute after:inset-0 after:content-['']"
+                                >
+                                    {project.name}
+                                </Link>
+                                <p className="text-[0.8125rem] text-muted">Created {formatDate(project.createdAt)}</p>
+                            </div>
+                            <div className="relative z-10 flex items-center gap-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => copyInviteLink(project.id, showToast)}
+                                    className="btn btn-ghost btn-sm"
+                                    title="Copy an invite link for this project"
+                                    aria-label={`Copy invite link for ${project.name}`}
+                                >
+                                    <Link2 />
+                                    <span className="hidden sm:inline">Invite</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setSelectedProject(project);
+                                        setIsSettingsOpen(true);
+                                    }}
+                                    className="btn btn-ghost btn-icon btn-sm"
+                                    aria-label={`Project settings for ${project.name}`}
+                                    title="Project settings"
+                                >
+                                    <Settings />
+                                </button>
+                            </div>
+                        </div>
+                    ))}
+                </section>
+            </main>
+
             <ProjectSettingsModal
-                isOpen={isSettingsModalOpen}
-                onRequestClose={() => setIsSettingsModalOpen(false)}
+                isOpen={isSettingsOpen}
+                onRequestClose={() => setIsSettingsOpen(false)}
                 project={selectedProject}
                 currentUser={user}
-                onProjectDeleted={handleProjectDeleted}
+                onProjectDeleted={id => setProjects(prev => prev.filter(p => p.id !== id))}
+                onProjectRenamed={(id, name) => setProjects(prev => prev.map(p => (p.id === id ? { ...p, name } : p)))}
             />
         </div>
     );
